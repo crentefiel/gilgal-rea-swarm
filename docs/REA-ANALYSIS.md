@@ -10,13 +10,22 @@ Gerar um **mapa de conhecimento** do candidato para que, quando o teste falhar, 
 - Quais outras partes estão ligadas
 - O que não pode ser mexido
 
-## O que o REA devolve
+## Como funciona agora
 
-- Funções e chamadas entre elas
-- Contratos afetados por cada pedaço de código
-- Pontos críticos (sessão, QR, arquivo, impressão etc.)
-- Dependências internas
-- Riscos de quebra se mexer em determinada função
+No `gilgal check`, a função `runReaAnalysis` tenta chamar o REA de verdade:
+
+```bash
+npx -y rea-agents@latest analyze-javascript-application <cwd> --json
+```
+
+- Se o REA estiver disponível e o projeto for JS/Electron, o resultado real entra no `rea_map`.
+- Se não estiver, usa análise local (lista de arquivos + cruzamento com contratos) e marca `source: fallback`.
+
+## O que o REA devolve (quando disponível)
+
+- Módulos, imports, fronteiras Electron
+- Evidência estruturada
+- Tudo sob a chave `rea_map.reaResult` na evidência
 
 ## Onde é salvo
 
@@ -24,11 +33,17 @@ Dentro de `.gilgal/evidence/<sha-do-candidato>.json` sob a chave `rea_map`.
 
 ## Quando é chamado
 
-Pelo **Verifier**, depois que o Worker termina e antes do `gilgal promote`.
+Pelo **Verifier**, durante o `gilgal check`.
 
 ## Regras
 
 - REA **só analisa**.
 - Não reescreve código.
 - Não clona programas de terceiros.
-- Ghidra só entra se precisar analisar binário compilado ou dependência sem fonte.
+- Ghidra só entra se precisar analisar binário compilado (configure `GHIDRA_INSTALL_DIR` e `JAVA_HOME`).
+
+## Requisitos para REA real
+
+- Node.js 22.19+ / 24.11+ / 26+
+- `npx` disponível
+- Para binários nativos: Ghidra ou Hopper instalado
