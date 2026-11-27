@@ -15,15 +15,40 @@ Protocolo de confiança para mudanças de software feitas com ajuda de IA, agora
 
 ---
 
-## O que mudou em relação ao GILGAL original
+## Uso rápido
 
-| Aspecto | GILGAL original | GILGAL-REA-Swarm |
-|---------|-----------------|------------------|
-| Análise do código criado | Manual / Sentinel | REA gera mapa de conhecimento |
-| Workers | Um de cada vez | Worktrees isolados (paralelo seguro) |
-| Verifier | Check + Promote | Verifier separado + REA |
-| Memória | Failure Memory | + mapa do REA na Evidence |
-| Promove | Só com evidência | Continua igual (não muda) |
+```bash
+git clone https://github.com/crentefiel/gilgal-rea-swarm.git
+cd gilgal-rea-swarm
+
+# Inicializa a estrutura .gilgal/
+node bin/gilgal.js init
+
+# Começa um ciclo
+node bin/gilgal.js start "Adicionar validação de sessão"
+
+# (edite o código no WORK)
+
+# Check + REA + evidência
+node bin/gilgal.js check
+
+# Status
+node bin/gilgal.js status
+
+# Promove se estiver ok
+node bin/gilgal.js promote
+```
+
+### Comandos
+
+| Comando | O que faz |
+|---------|-----------|
+| `gilgal init` | Cria `.gilgal/` com contracts, memory e state |
+| `gilgal start "hipótese"` | Abre um WORK |
+| `gilgal check` | Verificação + REA + salva evidência no SHA atual |
+| `gilgal status` | Mostra cwd, HEAD, STABLE e WORK |
+| `gilgal promote` | Promove para novo STABLE (só se check passou) |
+| `gilgal reject [motivo]` | Rejeita e grava na Failure Memory |
 
 ---
 
@@ -57,25 +82,26 @@ Novo STABLE
 
 ---
 
-## Estrutura mínima
+## Estrutura
 
 ```
 repo/
+  bin/gilgal.js              ← CLI funcional
   .gilgal/
     state.json
     contracts.json
     memory.json
-    evidence/<sha>.json          ← inclui mapa do REA
-    worktrees.json               ← papéis dos worktrees
+    evidence/<sha>.json      ← inclui mapa do REA
+    worktrees.json
   docs/
     REA-ANALYSIS.md
     SWARM-LIGHT.md
-  scripts/gilgal/
+  package.json
 ```
 
 ---
 
-## Regras que continuam valendo
+## Regras
 
 - Não edite STABLE.
 - Não repita uma família EXHAUSTED sem evidência nova ou reabertura explícita.
@@ -86,9 +112,9 @@ repo/
 
 ## Documentação
 
-- [REA-ANALYSIS.md](docs/REA-ANALYSIS.md) — como o REA gera o mapa
-- [SWARM-LIGHT.md](docs/SWARM-LIGHT.md) — workers isolados e verifier
-- [SPECIFICATION.md](SPECIFICATION.md) — núcleo (herda do GILGAL)
+- [REA-ANALYSIS.md](docs/REA-ANALYSIS.md)
+- [SWARM-LIGHT.md](docs/SWARM-LIGHT.md)
+- [SPECIFICATION.md](SPECIFICATION.md)
 
 ---
 
