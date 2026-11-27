@@ -52,6 +52,18 @@ node bin/gilgal.js promote
 
 ---
 
+## Para agentes (Antigravity, Codex, Claude Code, Cursor...)
+
+Cole este prompt no agente para instalar do zero e criar a skill:
+
+**[docs/AGENT-PROMPT.md](docs/AGENT-PROMPT.md)**
+
+Skill pronta para o agente seguir:
+
+**[docs/SKILL.md](docs/SKILL.md)**
+
+---
+
 ## Fluxo
 
 ```
@@ -96,6 +108,8 @@ repo/
   docs/
     REA-ANALYSIS.md
     SWARM-LIGHT.md
+    AGENT-PROMPT.md          ← prompt do zero para agentes
+    SKILL.md                 ← skill pronta
   package.json
 ```
 
@@ -114,6 +128,8 @@ repo/
 
 - [REA-ANALYSIS.md](docs/REA-ANALYSIS.md)
 - [SWARM-LIGHT.md](docs/SWARM-LIGHT.md)
+- [AGENT-PROMPT.md](docs/AGENT-PROMPT.md)
+- [SKILL.md](docs/SKILL.md)
 - [SPECIFICATION.md](SPECIFICATION.md)
 
 ---
