@@ -5,9 +5,10 @@
  */
 
 import { execSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync, statSync, copyFileSync, rmSync } from 'node:fs';
+import { join, resolve, basename, dirname } from 'node:path';
 import { createHash } from 'node:crypto';
+import { tmpdir } from 'node:os';
 
 const GILGAL_DIR = '.gilgal';
 
@@ -71,14 +72,26 @@ function loadWorktrees() {
   return loadJson('worktrees.json', {});
 }
 
+function parsePorcelain(stdout) {
+  if (!stdout) return [];
+  return stdout.split('\n')
+    .map(line => {
+      // porcelain: XY SPACE path  (or XY SPACE path -> path2)
+      const m = line.match(/^..\s+(.*)$/);
+      if (!m) return null;
+      let path = m[1];
+      // handle rename: "old -> new"
+      if (path.includes(' -> ')) path = path.split(' -> ').pop();
+      return path.trim();
+    })
+    .filter(Boolean)
+    .filter(f => !f.startsWith('.gilgal/') && f !== '.gilgal');
+}
+
 function getChangedFiles() {
-  // Prefer uncommitted changes, then last commit, then tracked files
   const dirty = sh('git status --porcelain');
   if (dirty.ok && dirty.stdout) {
-    return dirty.stdout.split('\n')
-      .map(l => l.slice(3).trim())
-      .filter(Boolean)
-      .filter(f => !f.startsWith('.gilgal/'));
+    return parsePorcelain(dirty.stdout);
   }
   const diff = sh('git diff --name-only HEAD~1 2>/dev/null');
   if (diff.ok && diff.stdout) {
@@ -89,6 +102,42 @@ function getChangedFiles() {
     return ls.stdout.split('\n').filter(Boolean).filter(f => !f.startsWith('.gilgal/')).slice(0, 40);
   }
   return [];
+}
+
+function matchesPathPattern(file, pattern) {
+  // Simple glob support: *.ext, dir/**, dir/*
+  if (pattern.endsWith('/**')) {
+    const prefix = pattern.slice(0, -3);
+    return file.startsWith(prefix + '/') || file === prefix;
+  }
+  if (pattern.startsWith('*.')) {
+    const ext = pattern.slice(1);
+    return file.endsWith(ext);
+  }
+  if (pattern.includes('*')) {
+    const re = new RegExp('^' + pattern.replace(/\*/g, '.*') + '$');
+    return re.test(file);
+  }
+  return file === pattern || file.startsWith(pattern + '/');
+}
+
+function fileMatchesAny(file, patterns) {
+  return patterns.some(p => matchesPathPattern(file, p));
+}
+
+function computeWorkingTreeHash(files) {
+  const hash = createHash('sha256');
+  hash.update(gitHead());
+  for (const f of files.sort()) {
+    hash.update(f);
+    try {
+      const content = readFileSync(join(process.cwd(), f));
+      hash.update(content);
+    } catch {
+      hash.update('missing');
+    }
+  }
+  return hash.digest('hex').slice(0, 16);
 }
 
 function runContractChecks(contracts) {
@@ -111,14 +160,44 @@ function runContractChecks(contracts) {
   return results;
 }
 
+function prepareAnalysisDir(cwd) {
+  // Copia o projeto para um temp excluindo .gilgal e node_modules
+  const tmp = join(tmpdir(), `gilgal-rea-${Date.now()}`);
+  mkdirSync(tmp, { recursive: true });
+
+  function copyRecursive(src, dest) {
+    const entries = readdirSync(src, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.name === '.gilgal' || entry.name === 'node_modules' || entry.name === '.git') continue;
+      const srcPath = join(src, entry.name);
+      const destPath = join(dest, entry.name);
+      if (entry.isDirectory()) {
+        mkdirSync(destPath, { recursive: true });
+        copyRecursive(srcPath, destPath);
+      } else {
+        copyFileSync(srcPath, destPath);
+      }
+    }
+  }
+
+  try {
+    copyRecursive(cwd, tmp);
+    return tmp;
+  } catch {
+    return cwd; // fallback
+  }
+}
+
 // --- REA Analysis ---
-function runReaAnalysis(workingSha) {
+function runReaAnalysis(headSha) {
   const cwd = process.cwd();
   const fileList = getChangedFiles();
+  const workingTreeHash = computeWorkingTreeHash(fileList);
 
   const map = {
     analyzedAt: new Date().toISOString(),
-    workingTreeSha: workingSha,
+    headSha,
+    workingTreeHash,
     source: 'fallback',
     files: fileList,
     contractsAffected: [],
@@ -132,8 +211,15 @@ function runReaAnalysis(workingSha) {
 
   if (isJsProject) {
     console.log('  tentando npx rea-agents analyze-javascript-application...');
-    const reaCmd = `npx -y rea-agents@latest analyze-javascript-application "${cwd}" --json`;
+    const analysisDir = prepareAnalysisDir(cwd);
+    const reaCmd = `npx -y rea-agents@latest analyze-javascript-application "${analysisDir}" --json`;
     const rea = sh(reaCmd);
+
+    // cleanup temp
+    if (analysisDir !== cwd) {
+      try { rmSync(analysisDir, { recursive: true, force: true }); } catch {}
+    }
+
     if (rea.ok && rea.stdout) {
       try {
         const parsed = JSON.parse(rea.stdout);
@@ -156,10 +242,7 @@ function runReaAnalysis(workingSha) {
 
   const contracts = loadContracts().contracts || [];
   for (const c of contracts) {
-    if (c.paths && c.paths.some(p => {
-      const prefix = p.replace(/\/\*\*$/, '').replace(/\/\*$/, '');
-      return fileList.some(f => f.includes(prefix) || f === prefix);
-    })) {
+    if (c.paths && fileList.some(f => fileMatchesAny(f, c.paths))) {
       map.contractsAffected.push(c.id);
     }
   }
@@ -222,6 +305,7 @@ function cmdCheck() {
 
   const evidence = {
     sha: head,
+    workingTreeHash: reaMap.workingTreeHash,
     checkedAt: new Date().toISOString(),
     cwd: gitCwd(),
     hypothesis: state.candidate.hypothesis,
@@ -269,8 +353,8 @@ function cmdStatus() {
 
 function cmdPromote() {
   const state = loadState();
-  if (!state.candidate || !state.candidate.status.startsWith('checked')) {
-    console.error('Nada para promover. Rode gilgal check primeiro.');
+  if (!state.candidate || state.candidate.status !== 'checked') {
+    console.error('Nada para promover (ou check falhou). Rode gilgal check e resolva falhas primeiro.');
     process.exit(1);
   }
 
@@ -337,7 +421,6 @@ function cmdInit() {
     saveJson('state.json', { schemaVersion: 1, stableSha: gitHead(), candidate: null });
   }
 
-  // Ensure .gitignore has .gilgal
   const gitignorePath = join(process.cwd(), '.gitignore');
   let gitignore = existsSync(gitignorePath) ? readFileSync(gitignorePath, 'utf8') : '';
   if (!gitignore.includes('.gilgal')) {
