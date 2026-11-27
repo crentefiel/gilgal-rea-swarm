@@ -13,14 +13,20 @@ const GILGAL_DIR = '.gilgal';
 
 function sh(cmd, opts = {}) {
   try {
-    return execSync(cmd, { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], timeout: 120000, ...opts }).trim();
+    const result = execSync(cmd, { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], timeout: 180000, ...opts });
+    return { ok: true, stdout: result.trim(), stderr: '' };
   } catch (e) {
-    return null;
+    return {
+      ok: false,
+      stdout: (e.stdout || '').toString().trim(),
+      stderr: (e.stderr || e.message || '').toString().trim().slice(0, 1000)
+    };
   }
 }
 
 function gitHead() {
-  return sh('git rev-parse HEAD') || 'no-git';
+  const r = sh('git rev-parse HEAD');
+  return r.ok ? r.stdout : 'no-git';
 }
 
 function gitCwd() {
@@ -65,15 +71,54 @@ function loadWorktrees() {
   return loadJson('worktrees.json', {});
 }
 
-// --- REA Analysis (chamada real + fallback) ---
-function runReaAnalysis(sha) {
+function getChangedFiles() {
+  // Prefer uncommitted changes, then last commit, then tracked files
+  const dirty = sh('git status --porcelain');
+  if (dirty.ok && dirty.stdout) {
+    return dirty.stdout.split('\n')
+      .map(l => l.slice(3).trim())
+      .filter(Boolean)
+      .filter(f => !f.startsWith('.gilgal/'));
+  }
+  const diff = sh('git diff --name-only HEAD~1 2>/dev/null');
+  if (diff.ok && diff.stdout) {
+    return diff.stdout.split('\n').filter(Boolean).filter(f => !f.startsWith('.gilgal/'));
+  }
+  const ls = sh('git ls-files');
+  if (ls.ok && ls.stdout) {
+    return ls.stdout.split('\n').filter(Boolean).filter(f => !f.startsWith('.gilgal/')).slice(0, 40);
+  }
+  return [];
+}
+
+function runContractChecks(contracts) {
+  const results = [];
+  for (const c of contracts) {
+    if (!c.checks || !c.checks.length) continue;
+    for (const check of c.checks) {
+      if (check.kind === 'command' && check.run) {
+        console.log(`  rodando check do contrato ${c.id}: ${check.run}`);
+        const r = sh(check.run);
+        results.push({
+          contract: c.id,
+          command: check.run,
+          ok: r.ok,
+          stderr: r.ok ? undefined : r.stderr
+        });
+      }
+    }
+  }
+  return results;
+}
+
+// --- REA Analysis ---
+function runReaAnalysis(workingSha) {
   const cwd = process.cwd();
-  const files = sh('git diff --name-only HEAD~1 2>/dev/null || git ls-files | head -40') || '';
-  const fileList = files.split('\n').filter(Boolean).slice(0, 40);
+  const fileList = getChangedFiles();
 
   const map = {
     analyzedAt: new Date().toISOString(),
-    sha,
+    workingTreeSha: workingSha,
     source: 'fallback',
     files: fileList,
     contractsAffected: [],
@@ -82,17 +127,16 @@ function runReaAnalysis(sha) {
     note: ''
   };
 
-  // Tenta chamar o REA de verdade
   const hasPackageJson = existsSync(join(cwd, 'package.json'));
-  const isJsProject = hasPackageJson || existsSync(join(cwd, 'src')) || fileList.some(f => f.endsWith('.js') || f.endsWith('.ts') || f.endsWith('.mjs'));
+  const isJsProject = hasPackageJson || existsSync(join(cwd, 'src')) || fileList.some(f => /\.(js|ts|mjs|jsx|tsx)$/.test(f));
 
   if (isJsProject) {
     console.log('  tentando npx rea-agents analyze-javascript-application...');
     const reaCmd = `npx -y rea-agents@latest analyze-javascript-application "${cwd}" --json`;
-    const reaOut = sh(reaCmd);
-    if (reaOut) {
+    const rea = sh(reaCmd);
+    if (rea.ok && rea.stdout) {
       try {
-        const parsed = JSON.parse(reaOut);
+        const parsed = JSON.parse(rea.stdout);
         map.source = 'rea-agents';
         map.reaAvailable = true;
         map.reaResult = parsed;
@@ -100,22 +144,21 @@ function runReaAnalysis(sha) {
       } catch {
         map.source = 'rea-agents-raw';
         map.reaAvailable = true;
-        map.reaRaw = reaOut.slice(0, 4000);
+        map.reaRaw = rea.stdout.slice(0, 4000);
         map.note = 'REA retornou saída não-JSON';
       }
     } else {
-      map.note = 'REA não disponível ou falhou. Usando análise local.';
+      map.note = `REA não disponível ou falhou. ${rea.stderr || 'sem detalhes'}`;
     }
   } else {
     map.note = 'Projeto não parece JS/Electron. REA analyze-javascript-application não aplicado.';
   }
 
-  // Cruza com contratos
   const contracts = loadContracts().contracts || [];
   for (const c of contracts) {
     if (c.paths && c.paths.some(p => {
-      const prefix = p.replace('/**', '').replace('/*', '');
-      return fileList.some(f => f.includes(prefix));
+      const prefix = p.replace(/\/\*\*$/, '').replace(/\/\*$/, '');
+      return fileList.some(f => f.includes(prefix) || f === prefix);
     })) {
       map.contractsAffected.push(c.id);
     }
@@ -126,7 +169,7 @@ function runReaAnalysis(sha) {
 
 // --- Commands ---
 function cmdStart(hypothesis) {
-  const dir = ensureGilgal();
+  ensureGilgal();
   const state = loadState();
   const head = gitHead();
 
@@ -164,6 +207,10 @@ function cmdCheck() {
     console.log(`\n⚠  Memory: ${exhausted.length} família(s) EXHAUSTED`);
   }
 
+  console.log('\n→ Rodando checks dos contratos...');
+  const contractResults = runContractChecks(contracts);
+  const contractsOk = contractResults.every(r => r.ok);
+
   console.log('\n→ Chamando REA para análise...');
   const reaMap = runReaAnalysis(head);
   console.log(`  fonte: ${reaMap.source}`);
@@ -178,9 +225,12 @@ function cmdCheck() {
     checkedAt: new Date().toISOString(),
     cwd: gitCwd(),
     hypothesis: state.candidate.hypothesis,
+    workingTreeDirty: sh('git status --porcelain').stdout.length > 0,
     rea_map: reaMap,
+    contractChecks: contractResults,
+    contractsOk,
     contracts: contracts.map(c => ({ id: c.id, risk: c.risk })),
-    status: 'checked'
+    status: contractsOk ? 'checked' : 'checked-with-failures'
   };
 
   const evidencePath = join(GILGAL_DIR, 'evidence', `${head}.json`);
@@ -188,7 +238,7 @@ function cmdCheck() {
   console.log(`\n✓ Evidência salva em ${evidencePath}`);
 
   state.candidate.workSha = head;
-  state.candidate.status = 'checked';
+  state.candidate.status = evidence.status;
   saveJson('state.json', state);
 }
 
@@ -219,7 +269,7 @@ function cmdStatus() {
 
 function cmdPromote() {
   const state = loadState();
-  if (!state.candidate || state.candidate.status !== 'checked') {
+  if (!state.candidate || !state.candidate.status.startsWith('checked')) {
     console.error('Nada para promover. Rode gilgal check primeiro.');
     process.exit(1);
   }
@@ -271,9 +321,9 @@ function cmdInit() {
       contracts: [
         {
           id: 'EXAMPLE-CONTRACT',
-          description: 'Exemplo de contrato',
+          description: 'Exemplo de contrato (ajuste paths e checks)',
           risk: 'M',
-          paths: ['src/**'],
+          paths: ['src/**', '*.js', '*.ts', '*.mjs'],
           checks: [],
           human: []
         }
@@ -286,6 +336,16 @@ function cmdInit() {
   if (!existsSync(join(GILGAL_DIR, 'state.json'))) {
     saveJson('state.json', { schemaVersion: 1, stableSha: gitHead(), candidate: null });
   }
+
+  // Ensure .gitignore has .gilgal
+  const gitignorePath = join(process.cwd(), '.gitignore');
+  let gitignore = existsSync(gitignorePath) ? readFileSync(gitignorePath, 'utf8') : '';
+  if (!gitignore.includes('.gilgal')) {
+    gitignore += (gitignore.endsWith('\n') || !gitignore ? '' : '\n') + '.gilgal/\n';
+    writeFileSync(gitignorePath, gitignore);
+    console.log('  Adicionado .gilgal/ ao .gitignore');
+  }
+
   console.log('✓ .gilgal/ inicializado');
   console.log('  Edite .gilgal/contracts.json com os contratos do seu produto');
 }
