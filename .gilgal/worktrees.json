@@ -1,0 +1,10 @@
+{
+  "store": {
+    "path": "../store",
+    "ref": "gilgal/stable"
+  },
+  "work": {
+    "path": "../work",
+    "ref": "gilgal/candidate"
+  }
+}

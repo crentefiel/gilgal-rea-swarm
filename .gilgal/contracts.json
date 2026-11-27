@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "contracts": [
+    {
+      "id": "EXAMPLE-CONTRACT",
+      "description": "Substitua pelos contratos reais do seu produto",
+      "risk": "M",
+      "paths": ["src/**"],
+      "checks": [],
+      "human": []
+    }
+  ]
+}
