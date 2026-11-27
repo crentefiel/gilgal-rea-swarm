@@ -13,13 +13,16 @@ import { tmpdir } from 'node:os';
 const GILGAL_DIR = '.gilgal';
 
 function sh(cmd, opts = {}) {
+  const trim = opts.trim !== false;
   try {
     const result = execSync(cmd, { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], timeout: 180000, ...opts });
-    return { ok: true, stdout: result.trim(), stderr: '' };
+    const out = result.toString();
+    return { ok: true, stdout: trim ? out.trim() : out.replace(/\n$/, ''), stderr: '' };
   } catch (e) {
+    const out = (e.stdout || '').toString();
     return {
       ok: false,
-      stdout: (e.stdout || '').toString().trim(),
+      stdout: trim ? out.trim() : out.replace(/\n$/, ''),
       stderr: (e.stderr || e.message || '').toString().trim().slice(0, 1000)
     };
   }
@@ -76,11 +79,11 @@ function parsePorcelain(stdout) {
   if (!stdout) return [];
   return stdout.split('\n')
     .map(line => {
-      // porcelain: XY SPACE path  (or XY SPACE path -> path2)
+      if (!line || line.length < 3) return null;
+      // porcelain: XY SPACE path
       const m = line.match(/^..\s+(.*)$/);
       if (!m) return null;
       let path = m[1];
-      // handle rename: "old -> new"
       if (path.includes(' -> ')) path = path.split(' -> ').pop();
       return path.trim();
     })
@@ -89,7 +92,8 @@ function parsePorcelain(stdout) {
 }
 
 function getChangedFiles() {
-  const dirty = sh('git status --porcelain');
+  // Important: do NOT trim porcelain output (leading space is significant)
+  const dirty = sh('git status --porcelain', { trim: false });
   if (dirty.ok && dirty.stdout) {
     return parsePorcelain(dirty.stdout);
   }
@@ -105,7 +109,6 @@ function getChangedFiles() {
 }
 
 function matchesPathPattern(file, pattern) {
-  // Simple glob support: *.ext, dir/**, dir/*
   if (pattern.endsWith('/**')) {
     const prefix = pattern.slice(0, -3);
     return file.startsWith(prefix + '/') || file === prefix;
@@ -161,7 +164,6 @@ function runContractChecks(contracts) {
 }
 
 function prepareAnalysisDir(cwd) {
-  // Copia o projeto para um temp excluindo .gilgal e node_modules
   const tmp = join(tmpdir(), `gilgal-rea-${Date.now()}`);
   mkdirSync(tmp, { recursive: true });
 
@@ -184,11 +186,10 @@ function prepareAnalysisDir(cwd) {
     copyRecursive(cwd, tmp);
     return tmp;
   } catch {
-    return cwd; // fallback
+    return cwd;
   }
 }
 
-// --- REA Analysis ---
 function runReaAnalysis(headSha) {
   const cwd = process.cwd();
   const fileList = getChangedFiles();
@@ -215,7 +216,6 @@ function runReaAnalysis(headSha) {
     const reaCmd = `npx -y rea-agents@latest analyze-javascript-application "${analysisDir}" --json`;
     const rea = sh(reaCmd);
 
-    // cleanup temp
     if (analysisDir !== cwd) {
       try { rmSync(analysisDir, { recursive: true, force: true }); } catch {}
     }
@@ -250,7 +250,6 @@ function runReaAnalysis(headSha) {
   return map;
 }
 
-// --- Commands ---
 function cmdStart(hypothesis) {
   ensureGilgal();
   const state = loadState();
@@ -309,7 +308,7 @@ function cmdCheck() {
     checkedAt: new Date().toISOString(),
     cwd: gitCwd(),
     hypothesis: state.candidate.hypothesis,
-    workingTreeDirty: sh('git status --porcelain').stdout.length > 0,
+    workingTreeDirty: sh('git status --porcelain', { trim: false }).stdout.length > 0,
     rea_map: reaMap,
     contractChecks: contractResults,
     contractsOk,
@@ -433,7 +432,6 @@ function cmdInit() {
   console.log('  Edite .gilgal/contracts.json com os contratos do seu produto');
 }
 
-// --- CLI ---
 const [,, command, ...args] = process.argv;
 
 switch (command) {
