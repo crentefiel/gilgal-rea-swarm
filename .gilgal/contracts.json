@@ -3,9 +3,9 @@
   "contracts": [
     {
       "id": "EXAMPLE-CONTRACT",
-      "description": "Substitua pelos contratos reais do seu produto",
+      "description": "Exemplo de contrato (ajuste paths e checks)",
       "risk": "M",
-      "paths": ["src/**"],
+      "paths": ["src/**", "*.js", "*.ts", "*.mjs"],
       "checks": [],
       "human": []
     }
