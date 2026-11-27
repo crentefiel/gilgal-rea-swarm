@@ -11,9 +11,9 @@ import { createHash } from 'node:crypto';
 
 const GILGAL_DIR = '.gilgal';
 
-function sh(cmd) {
+function sh(cmd, opts = {}) {
   try {
-    return execSync(cmd, { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim();
+    return execSync(cmd, { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], timeout: 120000, ...opts }).trim();
   } catch (e) {
     return null;
   }
@@ -65,25 +65,58 @@ function loadWorktrees() {
   return loadJson('worktrees.json', {});
 }
 
-// --- REA Analysis (placeholder funcional) ---
+// --- REA Analysis (chamada real + fallback) ---
 function runReaAnalysis(sha) {
-  // Em produção: chama o REA de verdade (npx rea-agents ou API)
-  // Aqui gera um mapa mínimo útil
-  const files = sh('git diff --name-only HEAD~1 2>/dev/null || git ls-files | head -20') || '';
+  const cwd = process.cwd();
+  const files = sh('git diff --name-only HEAD~1 2>/dev/null || git ls-files | head -40') || '';
+  const fileList = files.split('\n').filter(Boolean).slice(0, 40);
+
   const map = {
     analyzedAt: new Date().toISOString(),
     sha,
-    source: 'rea-placeholder',
-    files: files.split('\n').filter(Boolean).slice(0, 30),
+    source: 'fallback',
+    files: fileList,
     contractsAffected: [],
     criticalPaths: [],
-    note: 'Substitua por chamada real ao REA quando disponível'
+    reaAvailable: false,
+    note: ''
   };
 
-  // Tenta cruzar com contratos
+  // Tenta chamar o REA de verdade
+  const hasPackageJson = existsSync(join(cwd, 'package.json'));
+  const isJsProject = hasPackageJson || existsSync(join(cwd, 'src')) || fileList.some(f => f.endsWith('.js') || f.endsWith('.ts') || f.endsWith('.mjs'));
+
+  if (isJsProject) {
+    console.log('  tentando npx rea-agents analyze-javascript-application...');
+    const reaCmd = `npx -y rea-agents@latest analyze-javascript-application "${cwd}" --json`;
+    const reaOut = sh(reaCmd);
+    if (reaOut) {
+      try {
+        const parsed = JSON.parse(reaOut);
+        map.source = 'rea-agents';
+        map.reaAvailable = true;
+        map.reaResult = parsed;
+        map.note = 'Análise REA real (analyze-javascript-application)';
+      } catch {
+        map.source = 'rea-agents-raw';
+        map.reaAvailable = true;
+        map.reaRaw = reaOut.slice(0, 4000);
+        map.note = 'REA retornou saída não-JSON';
+      }
+    } else {
+      map.note = 'REA não disponível ou falhou. Usando análise local.';
+    }
+  } else {
+    map.note = 'Projeto não parece JS/Electron. REA analyze-javascript-application não aplicado.';
+  }
+
+  // Cruza com contratos
   const contracts = loadContracts().contracts || [];
   for (const c of contracts) {
-    if (c.paths && c.paths.some(p => files.includes(p.replace('/**', '')))) {
+    if (c.paths && c.paths.some(p => {
+      const prefix = p.replace('/**', '').replace('/*', '');
+      return fileList.some(f => f.includes(prefix));
+    })) {
       map.contractsAffected.push(c.id);
     }
   }
@@ -126,21 +159,20 @@ function cmdCheck() {
 
   console.log(`Check no SHA ${head}`);
 
-  // Memory check
   const exhausted = (memory.entries || []).filter(e => e.status === 'EXHAUSTED');
   if (exhausted.length) {
     console.log(`\n⚠  Memory: ${exhausted.length} família(s) EXHAUSTED`);
   }
 
-  // REA
   console.log('\n→ Chamando REA para análise...');
   const reaMap = runReaAnalysis(head);
-  console.log(`  arquivos analisados: ${reaMap.files.length}`);
+  console.log(`  fonte: ${reaMap.source}`);
+  console.log(`  arquivos: ${reaMap.files.length}`);
   if (reaMap.contractsAffected.length) {
     console.log(`  contratos atingidos: ${reaMap.contractsAffected.join(', ')}`);
   }
+  if (reaMap.note) console.log(`  nota: ${reaMap.note}`);
 
-  // Evidence
   const evidence = {
     sha: head,
     checkedAt: new Date().toISOString(),
@@ -200,7 +232,6 @@ function cmdPromote() {
   }
 
   state.stableSha = head;
-  const promoted = { ...state.candidate, promotedAt: new Date().toISOString() };
   state.candidate = null;
   saveJson('state.json', state);
 
